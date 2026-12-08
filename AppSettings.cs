@@ -19,6 +19,8 @@ namespace nMIDI
         // Appearance and MIDI
         public string Theme { get; set; } = "Studio";
         public string? OutputDevice { get; set; }
+        /// <summary>Port that gets MIDI clock, Start/Stop/Continue and Song Position Pointer while playing; null = none.</summary>
+        public string? ClockOutput { get; set; }
 
         // Layout
         public double KeyboardHeight { get; set; } = 160;

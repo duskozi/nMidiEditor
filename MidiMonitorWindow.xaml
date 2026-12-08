@@ -46,6 +46,8 @@
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
             <DockPanel Grid.Row="0" Margin="2,0,2,6">
@@ -59,13 +61,20 @@
                                         VerticalAlignment="Top"/>
             </ScrollViewer>
 
-            <DockPanel Grid.Row="2" Margin="2,12,2,6">
+            <TextBlock x:Name="txtOutSystem" Grid.Row="2" Margin="2,6,2,0" FontFamily="Consolas" FontSize="11"
+                       Foreground="{DynamicResource TextDim}" TextTrimming="CharacterEllipsis"
+                       ToolTip="SysEx, MIDI clock tempo, Start/Stop/Continue and song position (bar.beat.sixteenth) sent by the editor"/>
+
+            <DockPanel Grid.Row="3" Margin="2,12,2,6">
                 <TextBlock x:Name="txtInPort" DockPanel.Dock="Right" Foreground="{DynamicResource TextDim}" FontSize="11"
                            VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="420"/>
                 <TextBlock Text="MIDI IN" Style="{DynamicResource CapsLabel}" Foreground="{DynamicResource Text}" VerticalAlignment="Center"/>
             </DockPanel>
-            <nc:MidiActivityMonitor x:Name="monitorIn" Grid.Row="3" Source="Channels" Layout="Compact" Height="26"
+            <nc:MidiActivityMonitor x:Name="monitorIn" Grid.Row="4" Source="Channels" Layout="Compact" Height="26"
                                     ToolTip="MIDI input, 16 channels · top = notes, bottom = controllers"/>
+            <TextBlock x:Name="txtInSystem" Grid.Row="5" Margin="2,6,2,0" FontFamily="Consolas" FontSize="11"
+                       Foreground="{DynamicResource TextDim}" TextTrimming="CharacterEllipsis"
+                       ToolTip="SysEx, MIDI clock tempo, Start/Stop/Continue, song position, active sensing and reset received on the input"/>
         </Grid>
     </DockPanel>
 </Window>

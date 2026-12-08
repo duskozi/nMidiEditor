@@ -47,6 +47,7 @@ namespace nMIDI
         private IReadOnlyList<SongCtrl> _recordBaseCtrls = Array.Empty<SongCtrl>();
         private readonly List<SongNote> _recNotes = new();
         private readonly List<SongCtrl> _recCtrls = new();
+        private readonly List<SongMeta> _recSysEx = new();
         private readonly Dictionary<int, (long Start, int Velocity)> _recHeld = new();
         private long _recFrom, _recTo;
         private bool _recShown = true;
@@ -77,6 +78,7 @@ namespace nMIDI
             }
             cmbInput.DropDownOpened += (_, _) => FillInputs();
             _input.Received += OnInputReceived;
+            _input.SystemReceived += OnInputSystemReceived;
 
             keyboard.NoteDown += note => StepDown(note, _velocity);
             keyboard.NoteUp += StepUp;
@@ -157,6 +159,31 @@ namespace nMIDI
             }
             double tick = _recordPhase == RecordPhase.Recording ? _player.PositionTicks : -1;
             Dispatcher.BeginInvoke(new Action(() => OnInputEvent(e, tick)));
+        }
+
+        /// <summary>
+        /// SysEx and system messages from the input (input thread). SysEx goes through thru and into a take;
+        /// clock, transport, song position, active sensing and reset are only shown in the MIDI monitor.
+        /// </summary>
+        private void OnInputSystemReceived(MidiEvent e)
+        {
+            _monitorWindow?.ShowSystemIn(e);
+            if (e is not NormalSysExEvent sysEx || !Song.IsPlayableSysEx(sysEx)) return;
+            if (_thruOn && _thruDevice is { } device)
+            {
+                try { device.SendEvent(sysEx.Clone()); }
+                catch (Exception ex) when (ex is MidiDeviceException or ObjectDisposedException or InvalidOperationException) { }
+            }
+            double tick = _recordPhase == RecordPhase.Recording ? _player.PositionTicks : -1;
+            if (tick < 0) return;
+            var copy = (NormalSysExEvent)sysEx.Clone();
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_recordPhase != RecordPhase.Recording || _recordTrack == null) return;
+                long at = (long)Math.Round(tick);
+                _recSysEx.Add(new SongMeta(at, copy));
+                _recTo = Math.Max(_recTo, at);
+            }));
         }
 
         private void OnInputEvent(ChannelEvent e, double tick)
@@ -294,6 +321,7 @@ namespace nMIDI
             _recordBaseCtrls = _recordTrack.Controls;
             _recNotes.Clear();
             _recCtrls.Clear();
+            _recSysEx.Clear();
             _recHeld.Clear();
             _player.KeepRunning = true;
             btnRecord.IsChecked = true;
@@ -404,7 +432,7 @@ namespace nMIDI
             track.Notes = _recordBaseNotes;   // the undo step starts from the track as it was
             track.Controls = _recordBaseCtrls;
 
-            if (_recNotes.Count == 0 && _recCtrls.Count == 0)
+            if (_recNotes.Count == 0 && _recCtrls.Count == 0 && _recSysEx.Count == 0)
             {
                 BuildElements();
                 txtStatus.Text = "Nothing was recorded.";
@@ -431,17 +459,23 @@ namespace nMIDI
             }
             var newNotes = baseNotes.Concat(notes).ToList();
             var newCtrls = baseCtrls.Concat(_recCtrls).ToList();
+            var newMeta = _recSysEx.Count == 0 ? null
+                : track.Meta.Concat(_recSysEx).Select((m, i) => (m, i)).OrderBy(x => x.m.Tick).ThenBy(x => x.i).Select(x => x.m).ToList();
+            int sysExCount = _recSysEx.Count;
             Commit(notes.Count == 1 ? "Record note" : "Record", () =>
             {
                 track.SetNotes(newNotes);
                 track.SetControls(newCtrls);
+                if (newMeta != null) track.Meta = newMeta;
             });
             if (track == ActiveTrack) _editor.SetSelection(notes);
             txtStatus.Text = $"Recorded {notes.Count:N0} note{(notes.Count == 1 ? "" : "s")}" +
                              (_recCtrls.Count > 0 ? $" and {_recCtrls.Count:N0} controller events" : "") +
+                             (sysExCount > 0 ? $", {sysExCount:N0} SysEx message{(sysExCount == 1 ? "" : "s")}" : "") +
                              (_settings.QuantizeRecording && SnapTicks > 0 ? ", quantized." : ".");
             _recNotes.Clear();
             _recCtrls.Clear();
+            _recSysEx.Clear();
         }
 
         // --- Step input ---

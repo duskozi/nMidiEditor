@@ -31,6 +31,9 @@ namespace nMIDI.Playback
         /// <summary>A channel event was sent to one of the open ports (raised on the sending thread).</summary>
         public event Action<ChannelEvent>? Sent;
 
+        /// <summary>A SysEx, clock, transport or song position message was sent (raised on the sending thread).</summary>
+        public event Action<MidiEvent>? SentSystem;
+
         /// <summary>Names of the ports that are open.</summary>
         public IReadOnlyList<string> OpenNames => _open.Keys.ToList();
 
@@ -87,6 +90,7 @@ namespace nMIDI.Playback
         private void OnEventSent(object? sender, MidiEventSentEventArgs e)
         {
             if (e.Event is ChannelEvent channelEvent) Sent?.Invoke(channelEvent);
+            else SentSystem?.Invoke(e.Event);
         }
 
         public void Dispose()

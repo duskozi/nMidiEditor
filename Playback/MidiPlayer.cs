@@ -22,6 +22,11 @@ namespace nMIDI.Playback
     /// Muting a track stops its note-ons and releases its sounding notes; controllers and program
     /// changes still go through so the track sounds right when it is unmuted. Seeking and starting
     /// "chase" the last program, controller and pitch-bend values before the new position.
+    ///
+    /// SysEx messages of the song go to the track's port (conductor-track SysEx to every port in use);
+    /// starting or seeking sends the SysEx before the new position first. With a clock port set, the
+    /// player is a MIDI clock master: 24 pulses per quarter note plus Start, Stop, Continue and Song
+    /// Position Pointer, following tempo changes, speed, seeks and loops.
     /// </summary>
     public sealed class MidiPlayer : IDisposable
     {
@@ -30,6 +35,8 @@ namespace nMIDI.Playback
 
         private PlaybackData? _song;
         private SongEvent[] _events = Array.Empty<SongEvent>();
+        private SysExCue[] _sysEx = Array.Empty<SysExCue>();
+        private int _nextSysEx;            // index of the next SysEx to send
         private TrackState[] _tracks = Array.Empty<TrackState>();
         private readonly int[] _keys = new int[128];   // sounding notes per key, all tracks
         private readonly HashSet<OutputDevice> _usedDevices = new();   // every port a track has played on
@@ -48,6 +55,11 @@ namespace nMIDI.Playback
         private bool _metronome;
         private OutputDevice? _clickDevice;
         private int _nextClick;
+
+        private OutputDevice? _clockDevice;
+        private long _clockIndex;          // next clock pulse, counted in 24ths of a quarter note from the song start
+        private bool _clockRunning;        // Start or Continue was sent (a Stop is due when playback halts)
+        private MidiEvent? _clockPendingStart;   // Start or Continue to send just before the next pulse
 
         private double _loopStartTick, _loopEndTick;
         private bool _loopEnabled;
@@ -117,6 +129,8 @@ namespace nMIDI.Playback
             {
                 _song = song.Playback;
                 _events = _song.Events;
+                _sysEx = _song.SysEx;
+                _nextSysEx = 0;
                 _tracks = new TrackState[song.Tracks.Count];
                 for (int i = 0; i < _tracks.Length; i++) _tracks[i] = new TrackState();
                 Array.Clear(_keys);
@@ -146,13 +160,17 @@ namespace nMIDI.Playback
 
                 _song = song.Playback;
                 _events = _song.Events;
+                _sysEx = _song.SysEx;
                 _anchorTime = _song.Timeline.TickToTime(Math.Max(0, tick));
                 _anchorClock = _clock.Elapsed;
+                _nextSysEx = FirstSysExAt(_anchorTime);
                 if (_state == PlayerState.Playing)
                 {
                     _next = FirstEventAt(_anchorTime);
                     _nextClick = FirstClickAt(_anchorTime);
                     ChaseAll();
+                    // A tempo edit moves the pulses: carry on from the pulse after the playhead, without a new Start.
+                    if (_clockRunning) _clockIndex = Math.Max(0, (long)Math.Ceiling(tick * ClockSync.PulsesPerQuarter / _song.TicksPerQuarter - 1e-6));
                 }
             }
         }
@@ -165,6 +183,109 @@ namespace nMIDI.Playback
                 _metronome = on;
                 _clickDevice = device;
                 _nextClick = FirstClickAt(TimeUnlocked);
+            }
+        }
+
+        /// <summary>
+        /// Send MIDI clock, Start, Stop, Continue and Song Position Pointer to this port (null = no clock).
+        /// Changing it while playing stops the clock on the old port and starts it on the new one.
+        /// </summary>
+        public void SetClockOutput(OutputDevice? device)
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(device, _clockDevice)) return;
+                StopClock();
+                _clockDevice = device;
+                if (_state == PlayerState.Playing) StartClock(TimeUnlocked);
+            }
+        }
+
+        /// <summary>
+        /// Start the clock at a song time: the Song Position Pointer goes out now, and Start (from the top) or
+        /// Continue right before the first pulse, which falls on the next sixteenth note (pointer steps are 6 pulses).
+        /// </summary>
+        private void StartClock(double time)
+        {
+            if (_clockDevice == null || _song == null) return;
+            int beat = ClockSync.StartBeat(_song.Timeline.TimeToTick(time), _song.TicksPerQuarter);   // sixteenth notes
+            _clockIndex = beat * 6L;
+            if (beat == 0)
+                _clockPendingStart = new StartEvent();
+            else
+            {
+                Send(_clockDevice, new SongPositionPointerEvent((ushort)beat));
+                _clockPendingStart = new ContinueEvent();
+            }
+        }
+
+        /// <summary>Send Stop if the clock was running (pause, stop, seek, loop, end of song).</summary>
+        private void StopClock()
+        {
+            _clockPendingStart = null;
+            if (!_clockRunning) return;
+            _clockRunning = false;
+            Send(_clockDevice, new StopEvent());
+        }
+
+        private double ClockTime(long pulse) => _song!.Timeline.TickToTime(ClockSync.PulseTick(pulse, _song.TicksPerQuarter));
+
+        /// <summary>Send the clock pulses due by this time (player thread, under the lock).</summary>
+        private void SendClockUntil(double now)
+        {
+            if (_clockDevice == null || _song == null) return;
+            while (ClockTime(_clockIndex) <= now)
+            {
+                if (_clockPendingStart is { } start)
+                {
+                    _clockPendingStart = null;
+                    _clockRunning = true;
+                    Send(_clockDevice, start);
+                }
+                Send(_clockDevice, new TimingClockEvent());
+                _clockIndex++;
+            }
+        }
+
+        /// <summary>Send the song's SysEx before a time (when playback starts or jumps there), oldest first.</summary>
+        private void ChaseSysEx(double time)
+        {
+            for (int i = 0; i < _sysEx.Length && _sysEx[i].Time < time; i++) SendSysEx(_sysEx[i]);
+        }
+
+        private void SendSysEx(in SysExCue cue)
+        {
+            if (cue.Track >= 0)
+            {
+                if ((uint)cue.Track < (uint)_tracks.Length) Send(_tracks[cue.Track].Device, cue.Event);
+                return;
+            }
+            var sent = new HashSet<OutputDevice>();
+            foreach (var t in _tracks)
+                if (t.Device != null && sent.Add(t.Device)) Send(t.Device, cue.Event);
+        }
+
+        private int FirstSysExAt(double time)
+        {
+            int lo = 0, hi = _sysEx.Length;
+            while (lo < hi)
+            {
+                int mid = (lo + hi) / 2;
+                if (_sysEx[mid].Time < time) lo = mid + 1; else hi = mid;
+            }
+            return lo;
+        }
+
+        /// <summary>Send the song's events up to a time, SysEx before channel events at the same time.</summary>
+        private void DispatchUntil(double time, bool inclusive)
+        {
+            while (true)
+            {
+                bool sysExDue = _nextSysEx < _sysEx.Length && (inclusive ? _sysEx[_nextSysEx].Time <= time : _sysEx[_nextSysEx].Time < time);
+                bool eventDue = _next < _events.Length && (inclusive ? _events[_next].Time <= time : _events[_next].Time < time);
+                if (sysExDue && (!eventDue || _sysEx[_nextSysEx].Time <= _events[_next].Time)) SendSysEx(_sysEx[_nextSysEx++]);
+                else if (eventDue) Dispatch(_events[_next++]);
+                else break;
             }
         }
 
@@ -364,12 +485,15 @@ namespace nMIDI.Playback
 
                 _next = FirstEventAt(_anchorTime);
                 _nextClick = FirstClickAt(_anchorTime);
+                _nextSysEx = FirstSysExAt(_anchorTime);
+                ChaseSysEx(_anchorTime);
                 ChaseAll();
 
                 _anchorClock = _clock.Elapsed;
                 _clock.Start();
                 _state = PlayerState.Playing;
                 ArmLoop();
+                StartClock(_anchorTime);
             }
             StartThread();
         }
@@ -381,6 +505,7 @@ namespace nMIDI.Playback
                 if (_state != PlayerState.Playing) return;
                 _anchorTime = TimeUnlocked;
                 _state = PlayerState.Paused;
+                StopClock();
                 Silence(soundOff: false);
             }
             StopThread();
@@ -392,7 +517,9 @@ namespace nMIDI.Playback
             {
                 _anchorTime = 0;
                 _next = 0;
+                _nextSysEx = 0;
                 _state = PlayerState.Stopped;
+                StopClock();
                 // Always silence, even when already stopped: it is cheap and Stop is the user's "make it quiet" button.
                 Silence(soundOff: true);
             }
@@ -416,7 +543,11 @@ namespace nMIDI.Playback
                 foreach (var t in _tracks) ReleaseNotes(t);
                 _next = FirstEventAt(time);
                 _nextClick = FirstClickAt(time);
+                _nextSysEx = FirstSysExAt(time);
+                ChaseSysEx(time);
                 ChaseAll();
+                StopClock();
+                StartClock(time);
             }
         }
 
@@ -433,6 +564,7 @@ namespace nMIDI.Playback
                     _anchorTime = TimeUnlocked;
                     _state = PlayerState.Paused;
                 }
+                StopClock();
                 Silence(soundOff: true);
             }
             StopThread();
@@ -515,19 +647,22 @@ namespace nMIDI.Playback
                             if (now >= loopEnd)
                             {
                                 // Play what is left before the loop end, then jump back to the loop start.
-                                while (_next < _events.Length && _events[_next].Time < loopEnd)
-                                    Dispatch(_events[_next++]);
+                                DispatchUntil(loopEnd, inclusive: false);
                                 foreach (var t in _tracks) ReleaseNotes(t);
                                 _anchorTime = _song.Timeline.TickToTime(_loopStartTick);
                                 _anchorClock = _clock.Elapsed;
                                 _next = FirstEventAt(_anchorTime);
                                 _nextClick = FirstClickAt(_anchorTime);
+                                // SysEx is not chased on every pass (a reset would cut the sound each time).
+                                _nextSysEx = FirstSysExAt(_anchorTime);
                                 ChaseAll();
+                                StopClock();
+                                StartClock(_anchorTime);
                                 now = _anchorTime;
                             }
                         }
-                        while (_next < _events.Length && _events[_next].Time <= now)
-                            Dispatch(_events[_next++]);
+                        DispatchUntil(now, inclusive: true);
+                        SendClockUntil(now);
 
                         var clicks = _song.Clicks;
                         if (_metronome)
@@ -536,16 +671,20 @@ namespace nMIDI.Playback
                         else
                             while (_nextClick < clicks.Length && clicks[_nextClick].Time <= now) _nextClick++;
 
-                        if (_next >= _events.Length && now >= _song.LengthTime && !KeepRunning)
+                        if (_next >= _events.Length && _nextSysEx >= _sysEx.Length && now >= _song.LengthTime && !KeepRunning)
                         {
                             finished = true;
+                            StopClock();
                             Silence(soundOff: false);
                             _state = PlayerState.Stopped;
                             _anchorTime = 0;
                             _next = 0;
+                            _nextSysEx = 0;
                         }
                         double nextTime = _next < _events.Length ? _events[_next].Time : double.MaxValue;
+                        if (_nextSysEx < _sysEx.Length) nextTime = Math.Min(nextTime, _sysEx[_nextSysEx].Time);
                         if (_metronome && _nextClick < clicks.Length) nextTime = Math.Min(nextTime, clicks[_nextClick].Time);
+                        if (_clockDevice != null && !finished) nextTime = Math.Min(nextTime, ClockTime(_clockIndex));
                         wait = nextTime < double.MaxValue ? (nextTime - now) / _speed / 1000.0 : 5;
                     }
 
@@ -574,7 +713,7 @@ namespace nMIDI.Playback
                     {
                         _anchorTime = TimeUnlocked;
                         _state = PlayerState.Paused;
-                        try { Silence(soundOff: true); }
+                        try { StopClock(); Silence(soundOff: true); }
                         catch (Exception silenceError) when (silenceError is not OutOfMemoryException) { AppLog.Error("MIDI player silence", silenceError); }
                     }
                 }

@@ -83,6 +83,7 @@ namespace nMIDI
             SourceInitialized += (_, _) => UseDarkTitleBar();
             CompositionTarget.Rendering += OnFrame;
             _outputs.Sent += e => _monitorWindow?.ShowOut(e);
+            _outputs.SentSystem += e => _monitorWindow?.ShowSystemOut(e);
             InitEditing();
             InitBarLayout();
             InitWheels();

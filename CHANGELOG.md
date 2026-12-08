@@ -6,6 +6,15 @@
   drum (Bass Drum, Acoustic Snare, Closed Hi-Hat, ...): a basic kit plus every drum the track uses, instead of
   128 piano keys. Drawn notes are hits of the grid length, and dragging the draw tool paints a hit on every grid
   step. Dragging hits up or down moves them from drum to drum. **Drums** in the editor toolbar turns it off.
+- **SysEx.** SysEx messages in a song (GM/GS/XG resets, synth setup) are sent while it plays: a track's SysEx goes
+  to its port, the conductor track's to every port in use, and starting or jumping to a position sends the SysEx
+  before it first. SysEx from the MIDI input goes through Thru and is recorded into the take. The event list shows
+  SysEx bytes in hex.
+- **MIDI clock out.** Settings > MIDI > *Send clock to* makes the editor a clock master on a port: 24 pulses per
+  quarter note while playing, following tempo changes and the speed control, plus Start, Stop, Continue and Song
+  Position Pointer on play, pause, seek and loop, so drum machines, sequencers and DAWs play along.
+- The MIDI activity window has a system line for the output and for the input: the clock tempo, Start/Stop/Continue,
+  song position, active sensing, reset and the last SysEx.
 - Choosing a SoundFont, and starting the app with one set, is instant and uses almost no memory: only the preset
   list is read, not the samples (a 1.5 GB SoundFont used to be loaded into memory just for the instrument names).
 
