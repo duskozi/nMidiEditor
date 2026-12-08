@@ -23,12 +23,23 @@ namespace nMIDI
         private static readonly string[] ColorModeNames = ["Track", "Velocity"];
         private static readonly string[] RecordModeNames = ["Overdub", "Replace"];
         private const string AutomaticPort = "(automatic: GS synth or first port)";
+        private const string NoClockPort = "(off)";
+
+        /// <summary>Make the player a MIDI clock master on the chosen port, or stop sending clock.</summary>
+        private void ApplyClockOutput()
+        {
+            var name = _settings.ClockOutput;
+            var device = name != null && _outputs.Names.Contains(name) ? _outputs.Get(name) : null;
+            _player.SetClockOutput(device);
+            if (name != null && device == null && _outputs.LastError is { } error) txtStatus.Text = error;
+        }
 
         /// <summary>Put the saved layout and defaults on the window (at start-up, after the editor is attached).</summary>
         private void ApplySavedSettings()
         {
             var s = _settings;
             _outputs.Preferred = s.OutputDevice;
+            ApplyClockOutput();
             ApplyFingeringPrefs();
 
             _keyboardHeight = new GridLength(Math.Clamp(s.KeyboardHeight, 80, 500));
@@ -157,7 +168,10 @@ namespace nMIDI
             var output = d.AddChoice("Default output", outputs, s.OutputDevice != null && outputs.Contains(s.OutputDevice) ? s.OutputDevice : AutomaticPort);
             var applyOutput = d.AddCheck("", false, "Also use it for every track of the open song");
             var input = d.AddChoice("Default input", inputs, _input.Name ?? NoInput);
-            var thru = d.AddCheck("Thru", s.Thru, "Play the input on the edited track's port");
+            var thru = d.AddCheck("Thru", s.Thru, "Play the input (notes, controllers and SysEx) on the edited track's port");
+            var clockPorts = new[] { NoClockPort }.Concat(_outputs.Names).ToList();
+            var clock = d.AddChoice("Send clock to", clockPorts, s.ClockOutput != null && clockPorts.Contains(s.ClockOutput) ? s.ClockOutput : NoClockPort,
+                "MIDI clock, Start/Stop/Continue and song position while playing, for drum machines, sequencers and DAWs");
 
             d.AddHeading("Recording");
             var mode = d.AddChoice("Mode", RecordModeNames, s.ReplaceWhenRecording ? "Replace" : "Overdub");
@@ -223,6 +237,8 @@ namespace nMIDI
             if (input() != (string?)cmbInput.SelectedItem) cmbInput.SelectedItem = input();   // opens the port and saves it
             tglThru.IsChecked = thru();
             OnThruClick(tglThru, new RoutedEventArgs());
+            s.ClockOutput = clock() == NoClockPort ? null : clock();
+            ApplyClockOutput();
 
             // Recording and files
             s.ReplaceWhenRecording = mode() == "Replace";

@@ -386,7 +386,8 @@ namespace nMIDI
         {
             KeySignatureEvent k => $"{Math.Abs((int)k.Key)} {(k.Key >= 0 ? "sharps" : "flats")}, {(k.Scale == 0 ? "major" : "minor")}",
             BaseTextEvent t => t.Text,
-            SysExEvent s => $"{s.Data?.Length ?? 0} bytes",
+            NormalSysExEvent s => SystemActivity.Hex(s.Data),
+            SysExEvent s => $"SysEx packet, {s.Data?.Length ?? 0} bytes",
             _ => "",
         };
 

@@ -7,7 +7,9 @@ namespace nMIDI.Playback
 {
     /// <summary>
     /// One MIDI input port at a time (a keyboard or controller). Channel events arrive on the
-    /// device's own thread through <see cref="Received"/>; the handler must not touch the UI directly.
+    /// device's own thread through <see cref="Received"/>, SysEx and system messages (clock, transport,
+    /// song position, active sensing, reset) through <see cref="SystemReceived"/>; the handlers must not
+    /// touch the UI directly.
     /// </summary>
     public sealed class MidiInput : IDisposable
     {
@@ -15,6 +17,9 @@ namespace nMIDI.Playback
 
         /// <summary>A channel event arrived (note, controller, pitch bend...).</summary>
         public event Action<ChannelEvent>? Received;
+
+        /// <summary>A SysEx (complete, F0 … F7) or system common / real-time message arrived.</summary>
+        public event Action<MidiEvent>? SystemReceived;
 
         /// <summary>Name of the open port, or null.</summary>
         public string? Name { get; private set; }
@@ -69,6 +74,7 @@ namespace nMIDI.Playback
         private void OnEventReceived(object? sender, MidiEventReceivedEventArgs e)
         {
             if (e.Event is ChannelEvent channelEvent) Received?.Invoke(channelEvent);
+            else if (e.Event != null) SystemReceived?.Invoke(e.Event);
         }
 
         public void Close()

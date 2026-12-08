@@ -39,6 +39,9 @@ namespace nMIDI.Model
     /// <summary>A channel event with its position, ready for the player.</summary>
     public readonly record struct SongEvent(long Tick, double Time, int Track, ChannelEvent Event);
 
+    /// <summary>A SysEx message of the song to send while playing. Track is -1 for the conductor track (sent to every port in use).</summary>
+    public readonly record struct SysExCue(long Tick, double Time, int Track, NormalSysExEvent Event);
+
     /// <summary>
     /// A track of the song. Its note and controller lists are never changed in place: an edit
     /// assigns a new list, so the undo history can keep the old one by reference.
@@ -222,14 +225,23 @@ namespace nMIDI.Model
     /// <summary>What the player needs from a song, built in one go after every edit and never changed.</summary>
     public sealed class PlaybackData
     {
-        public PlaybackData(TempoTimeline timeline, SongEvent[] events, long lengthTicks, (double Time, bool Accent)[]? clicks = null)
+        public PlaybackData(TempoTimeline timeline, SongEvent[] events, long lengthTicks, (double Time, bool Accent)[]? clicks = null,
+                            SysExCue[]? sysEx = null, int ticksPerQuarter = 480)
         {
             Timeline = timeline;
             Events = events;
             LengthTicks = lengthTicks;
             LengthTime = timeline.TickToTime(lengthTicks);
             Clicks = clicks ?? Array.Empty<(double, bool)>();
+            SysEx = sysEx ?? Array.Empty<SysExCue>();
+            TicksPerQuarter = Math.Max(1, ticksPerQuarter);
         }
+
+        /// <summary>SysEx messages of the conductor track and of every track, sorted by time.</summary>
+        public SysExCue[] SysEx { get; }
+
+        /// <summary>Ticks per quarter note of the song (the MIDI clock sends 24 pulses per quarter note).</summary>
+        public int TicksPerQuarter { get; }
 
         /// <summary>Metronome clicks: the time of every beat, accented on the first beat of a bar.</summary>
         public (double Time, bool Accent)[] Clicks { get; }
@@ -367,13 +379,22 @@ namespace nMIDI.Model
                 return c != 0 ? c : a.Order.CompareTo(b.Order);
             });
 
+            // SysEx (GM/GS/XG resets, synth setup) of the conductor track and of each track; stable order by tick.
+            var sysEx = new List<SysExCue>();
+            foreach (var m in Conductor)
+                if (IsPlayableSysEx(m.Event)) sysEx.Add(new SysExCue(m.Tick, timeline.TickToTime(Math.Max(0, m.Tick)), -1, (NormalSysExEvent)m.Event));
+            for (int index = 0; index < _tracks.Count; index++)
+                foreach (var m in _tracks[index].Meta)
+                    if (IsPlayableSysEx(m.Event)) sysEx.Add(new SysExCue(m.Tick, timeline.TickToTime(Math.Max(0, m.Tick)), index, (NormalSysExEvent)m.Event));
+            var sortedSysEx = sysEx.Select((e, i) => (e, i)).OrderBy(x => x.e.Tick).ThenBy(x => x.i).Select(x => x.e).ToArray();
+
             // Metronome clicks up to well after the end, so a loop or a recording past the end still has them.
             var clicks = new List<(double, bool)>();
             foreach (var (tick, _, beatTicks, beats) in BarLines(0, length + TicksPerQuarter * 4 * 64))
                 for (int b = 0; b < beats; b++)
                     clicks.Add((timeline.TickToTime(tick + b * beatTicks), b == 0));
 
-            Playback = new PlaybackData(timeline, all.Select(x => x.Event).ToArray(), length, clicks.ToArray());
+            Playback = new PlaybackData(timeline, all.Select(x => x.Event).ToArray(), length, clicks.ToArray(), sortedSysEx, (int)TicksPerQuarter);
         }
 
         private static List<TempoChange> NormalizeTempos(IEnumerable<TempoChange> tempos)
@@ -581,6 +602,9 @@ namespace nMIDI.Model
                 if (e is ChannelEvent ce && FromMidi(tick, ce) is { } ctrl) controls.Add(ctrl);
             track.Controls = controls;   // already in time order
         }
+
+        /// <summary>A complete SysEx message (F0 … F7) that can be sent to a port. Escape (F7) packets in files are kept but not sent.</summary>
+        public static bool IsPlayableSysEx(MidiEvent e) => e is NormalSysExEvent { Data.Length: > 0 };
 
         public static bool IsNoteOn(MidiEvent e) => e is NoteOnEvent on && on.Velocity > 0;
 
@@ -843,6 +867,25 @@ namespace nMIDI.Model
             }
             return lo;
         }
+    }
+
+    /// <summary>MIDI clock arithmetic: 24 pulses per quarter note, Song Position Pointer in sixteenths (6 pulses).</summary>
+    public static class ClockSync
+    {
+        public const int PulsesPerQuarter = 24;
+
+        /// <summary>
+        /// The song position (in sixteenth notes, at most 16383) where the clock starts when playback starts at a tick:
+        /// the first sixteenth at or after the tick, so the first pulse is never early.
+        /// </summary>
+        public static int StartBeat(double tick, int ticksPerQuarter)
+        {
+            long pulse = (long)Math.Ceiling(Math.Max(0, tick) * PulsesPerQuarter / Math.Max(1, ticksPerQuarter) - 1e-6);
+            return (int)Math.Min((pulse + 5) / 6, 16383);
+        }
+
+        /// <summary>The tick of a clock pulse.</summary>
+        public static double PulseTick(long pulse, int ticksPerQuarter) => pulse * (double)Math.Max(1, ticksPerQuarter) / PulsesPerQuarter;
     }
 
     public static class GeneralMidi
