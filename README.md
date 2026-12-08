@@ -480,4 +480,4 @@ See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-GNU General Public License v3.0, see [LICENSE](LICENSE).
+MIT License, see [LICENSE](LICENSE).
