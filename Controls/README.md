@@ -113,4 +113,4 @@ release.
 
 ## Licence
 
-GNU General Public License v3.0, see `LICENSE` in the root of the repository.
+MIT License, see `LICENSE` in the root of the repository.
